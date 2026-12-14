@@ -41,12 +41,13 @@ flowchart TB
 ```
 .github/workflows/
   ci.yml                     # Lint + unit tests, on every push/PR
-  cd.yml                     # Build/push images and deploy, on merge to main
+  cd.yml                     # Build and push images to GHCR, on merge to main
   evaluation.yml             # Manually-triggered evaluation runs
 data/
   example_db/                # Sample SQLite database
   example_file/              # Sample Excel workbook
   uploaded_files/            # User-uploaded files
+infra/                       # Bicep: Azure Container Apps, Azure OpenAI, logging
 docker/
   backend.Dockerfile
   frontend.Dockerfile
@@ -96,15 +97,22 @@ docker compose -f docker/docker-compose.yml up --build
 Frontend: `http://localhost:8501`
 Backend: `http://localhost:8000` (health check at `/health`)
 
-### Production deployment
+### Deploying to Azure
 
-`docker/docker-compose.prod.yml` layers on top of the base compose file for deployment: it pulls pre-built images instead of building locally, and removes the backend's host port mapping so only the frontend is reachable externally (the backend has no authentication of its own, so it shouldn't be directly internet-facing).
+The Azure environment is defined in Bicep (`infra/`): Azure Container Apps (internal backend, public frontend, both scaling to zero), Azure OpenAI with keyless managed-identity access, and Log Analytics. See [ADR 0003](docs/adr/0003-azure-container-apps-deployment.md).
 
 ```bash
-docker compose -f docker/docker-compose.yml -f docker/docker-compose.prod.yml up -d
+az login
+export IMAGE_TAG=<commit-sha>   # images pushed to GHCR by the CD workflow
+export DEVELOPER_PRINCIPAL_ID=$(az ad signed-in-user show --query id -o tsv)   # optional: keyless local access to Azure OpenAI
+az deployment sub create -l germanywestcentral -f infra/main.bicep -p infra/main.bicepparam
 ```
 
-The images are multi-stage builds that install dependencies from `uv.lock` and run as a non-root user. When building on Apple silicon for an x86 host, set the platform explicitly:
+The deployment outputs the frontend URL. To remove everything: `az group delete -n rg-ai-data-analysis-agent`.
+
+### Docker images
+
+The images are multi-stage builds that install dependencies from `uv.lock` and run as a non-root user. The CD workflow builds them for `linux/amd64` and pushes them to GHCR on every merge to `main`. To build locally on Apple silicon for an x86 host, set the platform explicitly:
 
 ```bash
 docker buildx build --platform linux/amd64 -f docker/backend.Dockerfile -t agent-backend .
@@ -155,7 +163,7 @@ This runs the question sets in `evaluation/datasets/` against the live agents an
 Three GitHub Actions workflows:
 
 - **`ci.yml`** - lint and unit tests on every push and pull request.
-- **`cd.yml`** - on merge to `main`, builds and pushes the backend/frontend images and deploys them.
+- **`cd.yml`** - on merge to `main`, builds the backend/frontend images for `linux/amd64` and pushes them to GHCR, tagged with the commit SHA.
 - **`evaluation.yml`** - runs `evaluation/eval_harness.py` via manual trigger, kept separate from `ci.yml` since it calls a real LLM and isn't deterministic, so it shouldn't gate every commit.
 
 ## Observability
@@ -170,12 +178,13 @@ Agent runs are traced via LangSmith - both the LangChain-native agent execution 
 - Groq / OpenAI / Azure OpenAI (Microsoft Foundry) as LLM providers
 - LangSmith for tracing
 - Docker / Docker Compose
+- Azure Container Apps, Azure OpenAI (Microsoft Foundry), Bicep
 
 ## Limitations
 
 - The API has no authentication. Session isolation relies on an unguessable session ID, not a login system.
 - The evaluation datasets are small and meant to demonstrate the approach (separating deterministic tests from LLM evaluation, checking guardrail behavior on both answerable and out-of-scope questions) rather than provide exhaustive coverage.
-- Deployment is a single instance with no redundancy and no TLS termination configured.
+- The backend runs as a single replica: chat memory and uploaded files live in the container, so they are lost when it scales to zero or is redeployed.
 - This project is built to demonstrate the engineering practices that real-world agentic systems require in production rather than to be a finished, large-scale product. Scaling this to serve many users in a regulated or high-stakes environment would mean additional work (authentication, secrets management, redundancy), but the core engineering approach here reflects how those systems are actually built.
 
 ## License
