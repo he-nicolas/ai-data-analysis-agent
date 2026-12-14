@@ -6,9 +6,9 @@ An LLM agent that answers natural-language questions about a SQL database or an 
 
 The project has two agents that share a common structure:
 
-1. Inspect the schema of the connected data source (tables/columns for SQL, sheets/columns for Excel).
+1. Read the schema of the connected data source (tables/columns for SQL, sheets/columns and their values for Excel).
 2. Check whether the question can actually be answered from that schema (`answerability_checker.py`) before doing anything else.
-3. Generate a SQL query or pandas snippet with an LLM.
+3. Give the schema to the agent in its system prompt and let it generate a SQL query or pandas snippet.
 4. Validate the generated code/query before executing it.
 5. Execute it under constraints (read-only DB connection, sandboxed subprocess, timeouts, result size limits) and return a formatted answer.
 
@@ -16,25 +16,102 @@ A FastAPI backend exposes this over HTTP, and a Streamlit app provides a chat UI
 
 ## Architecture
 
+### Inside the app
+
 ```mermaid
 flowchart TB
     User["Streamlit chat UI"] -->|HTTP| API["FastAPI backend"]
 
-    API --> Guard{"answerability_checker\n(schema-aware guardrail)"}
+    API --> Guard{"answerability_checker<br/>(schema-aware guardrail)"}
     Guard -->|no| Refuse["Scope-refusal message"]
-    Guard -->|yes| Agent["LangGraph agent\n(SQL or Excel)"]
+    Guard -->|yes| Agent["LangGraph agent<br/>(SQL or Excel)"]
 
     Agent --> SQLTools["SQL tools"]
     Agent --> ExcelTools["Excel tools"]
 
-    SQLTools --> Validate1["Query validation\n(sql_validation.py)"]
-    Validate1 --> ReadOnlyDB[("SQLite, opened\nread-only")]
+    SQLTools --> Validate1["Query validation<br/>(sql_validation.py)"]
+    Validate1 --> ReadOnlyDB[("SQLite, opened<br/>read-only")]
 
-    ExcelTools --> Validate2["Code validation\n(excel_validation.py)"]
-    Validate2 --> Sandbox["Subprocess sandbox\n(CPU/memory/time limits)"]
+    ExcelTools --> Validate2["Code validation<br/>(excel_validation.py)"]
+    Validate2 --> Sandbox["Subprocess sandbox<br/>(CPU/memory/time limits)"]
 
     Agent -.trace.-> LangSmith[("LangSmith tracing")]
 ```
+
+### Deployment on Azure
+
+```mermaid
+flowchart LR
+    User["User (browser)"] -->|"HTTPS"| Login["Entra ID sign-in<br/>(assigned users only)"]
+
+    subgraph Azure["Azure, Germany West Central"]
+        subgraph Env["Container Apps environment"]
+            Frontend["Frontend<br/>Streamlit<br/>public ingress"]
+            Backend["Backend<br/>FastAPI + agent<br/>internal ingress only"]
+        end
+        OpenAI["Azure OpenAI<br/>gpt-4.1-mini, EU Data Zone<br/>API keys disabled"]
+        KV["Key Vault<br/>login client secret,<br/>LangSmith API key"]
+        Insights["Application Insights<br/>+ Log Analytics"]
+    end
+
+    Login --> Frontend
+    Frontend -->|"HTTPS"| Backend
+    Backend -->|"managed identity"| OpenAI
+    Backend -->|"managed identity"| Insights
+    Frontend -.->|"secret reference"| KV
+    Backend -.->|"secret reference"| KV
+    Backend -.->|"traces"| LangSmith[("LangSmith<br/>EU")]
+
+    GitHub["GitHub Actions"] -->|"push images"| GHCR[("GHCR")]
+    GHCR -->|"pull images"| Env
+    GitHub -->|"OIDC: update<br/>container apps"| Env
+    GitHub -->|"OIDC: evaluation runs"| OpenAI
+```
+
+## Production on Azure
+
+The whole environment, including the Entra ID app registration for the sign-in, is defined in Bicep (`infra/`) and deployed with `infra/deploy.sh`. New app versions are deployed by the CD workflow.
+
+| Component | Setup |
+|---|---|
+| Region | Germany West Central |
+| Frontend | Container App with public HTTPS ingress and Entra ID sign-in (Container Apps built-in authentication), 0.25 vCPU / 0.5 GiB |
+| Backend | Container App with internal ingress only, reachable from the frontend but not from the internet, 1 vCPU / 2 GiB |
+| Scaling | 0 to 1 replica per app; both scale to zero when idle |
+| Models | Azure OpenAI (Microsoft Foundry), gpt-4.1-mini for the agent and the guard, Data Zone Standard deployments, so prompts are processed in the EU |
+| Secrets | Key Vault in RBAC mode: the client secret of the sign-in and the optional LangSmith API key |
+| Monitoring | Application Insights on a Log Analytics workspace (OpenTelemetry), LangSmith on its EU endpoint |
+| Images | GHCR, `linux/amd64`, tagged with the commit SHA |
+| Delivery | GitHub Actions with OIDC federation; no Azure credentials stored in GitHub |
+
+### Security
+
+- **Sign-in**: only users assigned to the "AI Data Analysis Agent" enterprise application in Entra ID can open the frontend. Everyone else is stopped by Entra ID before a request reaches the app.
+- **Network**: only the frontend is public. Azure OpenAI and Key Vault keep their public endpoints but accept only Entra ID tokens of identities with a role on them. Private endpoints were considered and left out for now; see [ADR 0003](docs/adr/0003-azure-container-apps-deployment.md).
+- **No keys**: API key access is disabled on Azure OpenAI and Application Insights. The apps use user-assigned managed identities, and GitHub Actions uses OIDC federation.
+- **Least privilege**: each identity has only the roles it needs.
+
+  | Identity | Allowed to |
+  |---|---|
+  | `aida-backend-id` | call Azure OpenAI, send telemetry, read the LangSmith secret (this one secret only) |
+  | `aida-frontend-id` | read Key Vault secrets (the sign-in client secret) |
+  | `aida-github-deployer-id` | update the container apps, only from the GitHub environment `production` |
+  | `aida-github-evaluator-id` | call Azure OpenAI, only from the GitHub environment `evaluation` |
+
+- **Data**: Application Insights records token counts and timings, but not prompt or completion content. LangSmith, when enabled, stores full traces in its EU region.
+- **Containers**: images run as a non-root user; the safety measures below (read-only database, sandboxed pandas execution) apply in production as well.
+
+### Design decisions
+
+| ADR | Decision |
+|---|---|
+| [0001](docs/adr/0001-azure-openai-provider.md) | Azure OpenAI as LLM provider, keyless via Entra ID |
+| [0002](docs/adr/0002-container-images.md) | Multi-stage, non-root container images built from `uv.lock` |
+| [0003](docs/adr/0003-azure-container-apps-deployment.md) | Azure Container Apps, internal backend, identity-based access instead of private networking |
+| [0004](docs/adr/0004-frontend-entra-id-login.md) | Entra ID sign-in on the frontend with Container Apps built-in authentication |
+| [0005](docs/adr/0005-cd-with-github-oidc.md) | CD with GitHub Actions and OIDC federation |
+| [0006](docs/adr/0006-opentelemetry-application-insights.md) | OpenTelemetry to Application Insights, alongside LangSmith |
+| [0007](docs/adr/0007-guard-model.md) | gpt-4.1-mini as the answerability guard |
 
 ## Project structure
 
@@ -47,7 +124,8 @@ data/
   example_db/                # Sample SQLite database
   example_file/              # Sample Excel workbook
   uploaded_files/            # User-uploaded files
-infra/                       # Bicep + deploy script: Container Apps, Azure OpenAI, Key Vault, Entra ID login
+infra/                       # Bicep + deploy scripts: Container Apps, Azure OpenAI, Key Vault, Entra ID sign-in,
+                             # Application Insights, managed identities
 docker/
   backend.Dockerfile
   frontend.Dockerfile
@@ -56,7 +134,7 @@ docker/
 evaluation/
   datasets/                  # Golden question sets (SQL + Excel)
   eval_harness.py            # Evaluation runner
-  report_*.json              # Output from past evaluation runs
+  reports/                   # JSON + Markdown reports of evaluation runs
 notebooks/
   01_example_db_setup.ipynb  # How the example SQLite DB was built
 src/ai_data_analysis_agent/
@@ -71,6 +149,8 @@ tests/
   test_sql_validation.py
   test_excel_validation.py
   test_llm_providers.py
+  test_telemetry.py
+  test_eval_dataset.py       # Re-runs the reference queries of the evaluation sets
 docs/adr/                    # Architecture decision records
 ```
 
@@ -99,7 +179,7 @@ Backend: `http://localhost:8000` (health check at `/health`)
 
 ### Deploying to Azure
 
-The Azure environment is defined in Bicep (`infra/`): Azure Container Apps (internal backend, public frontend behind Entra ID login, both scaling to zero), Azure OpenAI with keyless managed-identity access, Key Vault, and Log Analytics. See [ADR 0003](docs/adr/0003-azure-container-apps-deployment.md) and [ADR 0004](docs/adr/0004-frontend-entra-id-login.md).
+What gets deployed is described in [Production on Azure](#production-on-azure).
 
 ```bash
 az login
@@ -107,7 +187,12 @@ infra/deploy.sh                          # keeps the currently deployed images
 IMAGE_TAG=<commit-sha> infra/deploy.sh   # or: deploy the images of a specific commit
 ```
 
-New app versions are deployed by the CD workflow on every merge to `main`; `infra/deploy.sh` is for infrastructure changes and for creating the environment from scratch (the CD workflow then needs the GitHub environment `production` with the variables `AZURE_CLIENT_ID` (output `githubDeployerClientId`), `AZURE_TENANT_ID` and `AZURE_SUBSCRIPTION_ID`).
+New app versions are deployed by the CD workflow on every merge to `main`; `infra/deploy.sh` is for infrastructure changes and for creating the environment from scratch. The workflows then need two GitHub environments with these variables:
+
+| Environment | Variables |
+|---|---|
+| `production` (CD) | `AZURE_CLIENT_ID` (deployment output `githubDeployerClientId`), `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID` |
+| `evaluation` | `AZURE_CLIENT_ID` (deployment output `githubEvaluatorClientId`), `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`, `AZURE_OPENAI_ENDPOINT` |
 
 Optional LangSmith tracing (project `prod-ai-data-analysis-agent`): store the API key once in Key Vault, and the next deployment enables it. The backend can read only this one secret.
 
@@ -139,8 +224,19 @@ Environment variables (see `.env.example`):
 | `AZURE_OPENAI_ENDPOINT` | Azure OpenAI / Foundry resource endpoint, e.g. `https://<resource>.openai.azure.com` |
 | `AZURE_OPENAI_API_KEY` | Optional. If empty, Entra ID is used (`az login` locally, managed identity in Azure) |
 | `LLM_MODEL` | Model used by the main agent (deployment name for `azure_openai`) |
-| `GUARD_LLM_MODEL` | Smaller/cheaper model used for the answerability check (deployment name for `azure_openai`) |
-| `LANGSMITH_API_KEY`, `LANGSMITH_TRACING`, `LANGSMITH_PROJECT` | Tracing config |
+| `GUARD_LLM_MODEL` | Model used for the answerability check (deployment name for `azure_openai`); can be smaller than the agent model, see [ADR 0007](docs/adr/0007-guard-model.md) |
+| `EXAMPLE_DB`, `EXAMPLE_FILE`, `UPLOAD_DIR` | Paths of the example data and of uploaded files |
+| `LANGSMITH_TRACING`, `LANGSMITH_API_KEY`, `LANGSMITH_ENDPOINT`, `LANGSMITH_PROJECT` | LangSmith tracing |
+
+Set by the Bicep deployment in Azure only:
+
+| Variable | Purpose |
+|---|---|
+| `AZURE_CLIENT_ID` | Managed identity the backend uses for Azure OpenAI and Application Insights |
+| `APPLICATIONINSIGHTS_CONNECTION_STRING` | Enables the OpenTelemetry export to Application Insights |
+| `OTEL_SERVICE_NAME` | Service name shown in Application Insights (`aida-backend`) |
+
+The frontend reads `API_BASE_URL`, the backend URL. It defaults to `http://localhost:8000`; Docker Compose and the Bicep deployment set it to the backend's internal address.
 
 ## Safety measures
 
@@ -152,10 +248,15 @@ Environment variables (see `.env.example`):
 ## Testing
 
 ```bash
-pytest tests/ -v
+uv run pytest tests -v
 ```
 
-Covers the SQL and Excel validation logic - the parts of the codebase that decide whether generated code/queries are safe to execute. These are pure functions with no LLM calls, so the tests are fast and deterministic.
+The unit tests make no LLM calls, so they are fast and deterministic. They cover:
+
+- the SQL and Excel validation logic, which decides whether generated queries and code are safe to execute;
+- the LLM provider setup, including keyless Azure OpenAI access;
+- the telemetry setup;
+- the evaluation sets: every reference query is re-run against the data, so the expected answers stay correct.
 
 ## Evaluation
 
@@ -214,7 +315,7 @@ Three GitHub Actions workflows:
 
 - **`ci.yml`** - lint and unit tests on every push and pull request.
 - **`cd.yml`** - on merge to `main`, builds the backend/frontend images for `linux/amd64`, pushes them to GHCR tagged with the commit SHA, and deploys them to Azure Container Apps. The Azure login uses OIDC federation (no stored credentials), and the pipeline identity may only update the container apps; infrastructure changes go through `infra/deploy.sh`. See [ADR 0005](docs/adr/0005-cd-with-github-oidc.md).
-- **`evaluation.yml`** - runs the golden-set evaluation against Azure OpenAI on manual trigger and attaches the report to the run summary. It is kept separate from `ci.yml` because it calls real models (about €0.10 per run) and isn't deterministic, so it shouldn't gate every commit. The Azure login uses OIDC with its own identity, which may only call Azure OpenAI.
+- **`evaluation.yml`** - runs the golden-set evaluation against Azure OpenAI on manual trigger and attaches the report to the run summary. It is kept separate from `ci.yml` because it calls real models and isn't deterministic, so it shouldn't gate every commit. The Azure login uses OIDC with its own identity, which may only call Azure OpenAI.
 
 ## Observability
 
