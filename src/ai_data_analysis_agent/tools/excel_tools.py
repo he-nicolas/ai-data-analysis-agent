@@ -100,6 +100,27 @@ def excel_list_sheets(config: RunnableConfig) -> str:
         return f"Error: {e}"
 
 
+def describe_columns(df: pd.DataFrame) -> list[str]:
+    """One line per column: name, dtype, null count, and all values or a sample."""
+    lines = []
+    for col in df.columns:
+        dtype = str(df[col].dtype)
+        n_null = int(df[col].isna().sum())
+        values = df[col].dropna()
+        unique = values.unique()
+        # Categorical text columns: list every value, so filters on values outside the
+        # first rows (e.g. a payment method) are recognised and spelled exactly.
+        if values.dtype == object or str(values.dtype) in ("str", "string", "category"):
+            if 0 < len(unique) <= CATEGORICAL_MAX_VALUES:
+                lines.append(
+                    f"- {col} | dtype={dtype} | nulls={n_null} | values={sorted(map(str, unique))}"
+                )
+                continue
+        sample = values.head(3).tolist()
+        lines.append(f"- {col} | dtype={dtype} | nulls={n_null} | sample={sample}")
+    return lines
+
+
 @tool
 def excel_schema(config: RunnableConfig, sheet_name: Optional[str] = None) -> str:
     """
@@ -119,22 +140,8 @@ def excel_schema(config: RunnableConfig, sheet_name: Optional[str] = None) -> st
             f"Schema for sheet: {sheet_name or '(first sheet)'}",
             f"Rows: {len(df)}",
             "",
+            *describe_columns(df),
         ]
-        for col in df.columns:
-            dtype = str(df[col].dtype)
-            n_null = int(df[col].isna().sum())
-            values = df[col].dropna()
-            unique = values.unique()
-            # Categorical text columns: list every value, so filters on values outside the
-            # first rows (e.g. a payment method) are recognised and spelled exactly.
-            if values.dtype == object or str(values.dtype) in ("str", "string", "category"):
-                if 0 < len(unique) <= CATEGORICAL_MAX_VALUES:
-                    lines.append(
-                        f"- {col} | dtype={dtype} | nulls={n_null} | values={sorted(map(str, unique))}"
-                    )
-                    continue
-            sample = values.head(3).tolist()
-            lines.append(f"- {col} | dtype={dtype} | nulls={n_null} | sample={sample}")
 
         logger.info(
             f"Schema inspection completed for {sheet_name or '(first sheet)'} "
@@ -148,11 +155,18 @@ def excel_schema(config: RunnableConfig, sheet_name: Optional[str] = None) -> st
 
 _CODE_GEN_PROMPT_TEMPLATE = """You are a pandas expert.
 
-Given a dataframe `df`, write Python pandas code to answer:
+`df` is a pandas DataFrame with the data of one sheet, already loaded. There is no
+sheet to select: if the task mentions a sheet name, it refers to `df` itself.
+It has {n_rows} rows and these columns:
+
+{columns}
+
+Write Python pandas code to answer:
 
 {instruction}
 
 Rules:
+- Use only the columns listed above, spelled exactly as shown
 - Only use pandas via the pre-imported `pd` and pre-loaded `df`
 - Do not import anything
 - Do not modify `df` in place; create new variables
@@ -249,10 +263,13 @@ def run_excel_pipeline(instruction: str, config: RunnableConfig) -> str:
         logger.exception("Excel pipeline failed to load data")
         return f"Error loading data: {e}"
 
+    columns = "\n".join(describe_columns(df))
     last_error: Optional[str] = None
     for attempt in range(CODE_GEN_MAX_ATTEMPTS):
         logger.info(f"Code generation attempt {attempt + 1}/{CODE_GEN_MAX_ATTEMPTS}")
-        prompt = _CODE_GEN_PROMPT_TEMPLATE.format(instruction=instruction)
+        prompt = _CODE_GEN_PROMPT_TEMPLATE.format(
+            n_rows=len(df), columns=columns, instruction=instruction
+        )
         if last_error:
             prompt += (
                 f"\nYour previous attempt failed with: {last_error}\nFix the code and try again.\n"
