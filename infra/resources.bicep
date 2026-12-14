@@ -286,6 +286,37 @@ resource githubDeployerAccess 'Microsoft.Authorization/roleAssignments@2022-04-0
 }
 
 // ---------------------------------------------------------------------------
+// GitHub Actions evaluator: runs the evaluation workflow against Azure OpenAI
+// ---------------------------------------------------------------------------
+// Separate from the deployer, so that neither identity holds both rights. Trusts only
+// workflow runs of this repository in the GitHub environment "evaluation".
+resource githubEvaluator 'Microsoft.ManagedIdentity/userAssignedIdentities@2023-01-31' = {
+  name: '${namePrefix}-github-evaluator-id'
+  location: location
+}
+
+resource githubEvaluatorFederation 'Microsoft.ManagedIdentity/userAssignedIdentities/federatedIdentityCredentials@2023-01-31' = {
+  parent: githubEvaluator
+  name: 'github-evaluation'
+  properties: {
+    issuer: 'https://token.actions.githubusercontent.com'
+    subject: 'repo:${githubRepository}:environment:evaluation'
+    audiences: ['api://AzureADTokenExchange']
+  }
+}
+
+// Least privilege: may call the models of this Azure OpenAI account, nothing else.
+resource githubEvaluatorOpenAIAccess 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
+  name: guid(openAI.id, githubEvaluator.id, openAIUserRoleId)
+  scope: openAI
+  properties: {
+    roleDefinitionId: openAIUserRoleId
+    principalId: githubEvaluator.properties.principalId
+    principalType: 'ServicePrincipal'
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Container Apps
 // ---------------------------------------------------------------------------
 resource env 'Microsoft.App/managedEnvironments@2025-01-01' = {
@@ -478,4 +509,5 @@ output keyVaultName string = keyVault.name
 output loginSecretName string = loginSecretName
 output langSmithSecretName string = langSmithSecretName
 output githubDeployerClientId string = githubDeployer.properties.clientId
+output githubEvaluatorClientId string = githubEvaluator.properties.clientId
 output loginAppId string = loginApp.appId

@@ -12,7 +12,7 @@ production, so it requires an OpenAI-SDK provider (azure_openai or openai).
 
 Usage (keyless against Azure OpenAI, via `az login`):
     LLM_PROVIDER=azure_openai AZURE_OPENAI_ENDPOINT=https://<resource>.openai.azure.com \\
-    LLM_MODEL=gpt-4.1-mini GUARD_LLM_MODEL=gpt-4.1-nano \\
+    LLM_MODEL=gpt-4.1-mini GUARD_LLM_MODEL=gpt-4.1-mini \\
     uv run python evaluation/eval_harness.py --guard-models gpt-4.1-nano,gpt-4.1-mini
 """
 
