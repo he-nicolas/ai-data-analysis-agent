@@ -9,6 +9,7 @@ from fastapi.responses import JSONResponse
 from ai_data_analysis_agent.api.routes import file_removal, query, file_upload, health
 from ai_data_analysis_agent.core.config import Settings
 from ai_data_analysis_agent.core.logging import get_logger
+from ai_data_analysis_agent.core.telemetry import configure_telemetry
 
 logger = get_logger(__name__)
 
@@ -44,6 +45,7 @@ app = FastAPI(
     version="0.1.0",
     lifespan=lifespan,
 )
+configure_telemetry(app)
 
 
 @app.middleware("http")
@@ -54,11 +56,13 @@ async def log_requests(request: Request, call_next):
     response = await call_next(request)
 
     latency = time.time() - start_time
+    response.headers["X-Request-ID"] = request_id
+    if request.url.path == "/health":  # liveness probes every 30s: not worth a log line
+        return response
     logger.info(
         f"{request.method} {request.url.path} -> {response.status_code} "
         f"({round(latency, 3)}s) [request_id={request_id}]"
     )
-    response.headers["X-Request-ID"] = request_id
     return response
 
 

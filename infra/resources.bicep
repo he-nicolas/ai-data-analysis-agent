@@ -46,6 +46,11 @@ var openAIUserRoleId = subscriptionResourceId(
   'Microsoft.Authorization/roleDefinitions',
   '5e0bd9bd-7b93-4f28-af87-19fc36ad61bd'
 )
+// Built-in role: Monitoring Metrics Publisher (send telemetry with Entra ID auth).
+var monitoringMetricsPublisherRoleId = subscriptionResourceId(
+  'Microsoft.Authorization/roleDefinitions',
+  '3913510d-42f4-4e42-8a64-420c390055eb'
+)
 // Built-in roles: Key Vault Secrets User (read) / Secrets Officer (manage).
 var keyVaultSecretsUserRoleId = subscriptionResourceId(
   'Microsoft.Authorization/roleDefinitions',
@@ -66,6 +71,19 @@ resource logs 'Microsoft.OperationalInsights/workspaces@2025-02-01' = {
     sku: { name: 'PerGB2018' }
     retentionInDays: 30
     workspaceCapping: { dailyQuotaGb: json('0.5') } // cost guard
+  }
+}
+
+// Application Insights on top of the same workspace (no separate data store or fixed cost).
+// Local auth disabled: telemetry is accepted only from identities with the publisher role.
+resource appInsights 'Microsoft.Insights/components@2020-02-02' = {
+  name: '${namePrefix}-appinsights'
+  location: location
+  kind: 'web'
+  properties: {
+    Application_Type: 'web'
+    WorkspaceResourceId: logs.id
+    DisableLocalAuth: true
   }
 }
 
@@ -119,6 +137,16 @@ resource backendOpenAIAccess 'Microsoft.Authorization/roleAssignments@2022-04-01
   scope: openAI
   properties: {
     roleDefinitionId: openAIUserRoleId
+    principalId: backendIdentity.properties.principalId
+    principalType: 'ServicePrincipal'
+  }
+}
+
+resource backendTelemetryAccess 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
+  name: guid(appInsights.id, backendIdentity.id, monitoringMetricsPublisherRoleId)
+  scope: appInsights
+  properties: {
+    roleDefinitionId: monitoringMetricsPublisherRoleId
     principalId: backendIdentity.properties.principalId
     principalType: 'ServicePrincipal'
   }
@@ -316,6 +344,9 @@ resource backend 'Microsoft.App/containerApps@2025-01-01' = {
             { name: 'LLM_MODEL', value: chatDeployment.name }
             { name: 'GUARD_LLM_MODEL', value: guardDeployment.name }
             { name: 'AZURE_CLIENT_ID', value: backendIdentity.properties.clientId } // selects the identity for DefaultAzureCredential
+            // OpenTelemetry -> Application Insights (see core/telemetry.py)
+            { name: 'APPLICATIONINSIGHTS_CONNECTION_STRING', value: appInsights.properties.ConnectionString }
+            { name: 'OTEL_SERVICE_NAME', value: 'aida-backend' } // "cloud role name" in App Insights
             { name: 'LANGSMITH_TRACING', value: enableLangSmith ? 'true' : 'false' } // must be lowercase
             ...(enableLangSmith
               ? [
@@ -347,7 +378,7 @@ resource backend 'Microsoft.App/containerApps@2025-01-01' = {
       }
     }
   }
-  dependsOn: [backendOpenAIAccess, backendLangSmithSecretAccess]
+  dependsOn: [backendOpenAIAccess, backendLangSmithSecretAccess, backendTelemetryAccess]
 }
 
 resource frontend 'Microsoft.App/containerApps@2025-01-01' = {

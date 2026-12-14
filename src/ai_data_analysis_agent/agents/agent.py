@@ -6,6 +6,7 @@ from ai_data_analysis_agent.tools.excel_tools import excel_tools
 from langchain.agents import create_agent
 from langgraph.checkpoint.memory import InMemorySaver
 from langsmith import traceable
+from opentelemetry import trace
 
 llm = get_llm()
 
@@ -40,6 +41,12 @@ def run_agent(user_input: str, session_id: str, data_source: str):
 
     session_id = session_id or "default-session"
 
+    # Searchable dimensions on the request in Application Insights (no-op without telemetry).
+    span = trace.get_current_span()
+    span.set_attribute("app.data_source", data_source)
+    span.set_attribute("app.source_type", source_type)
+    span.set_attribute("app.session_id", session_id)
+
     config = {
         "configurable": {
             "thread_id": session_id,
@@ -49,7 +56,9 @@ def run_agent(user_input: str, session_id: str, data_source: str):
         "recursion_limit": 15,
     }
 
-    if not is_answerable(user_input, source_type, config):
+    answerable = is_answerable(user_input, source_type, config)
+    span.set_attribute("app.answerable", answerable)
+    if not answerable:
         return "I can only help with questions related to the connected data sources."
 
     result = agent.invoke(
