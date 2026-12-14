@@ -12,3 +12,6 @@ param developerPrincipalId = readEnvironmentVariable('DEVELOPER_PRINCIPAL_ID', '
 
 // Set by infra/deploy.sh: false only for the first deployment, before the login secret exists.
 param enableEntraLogin = bool(readEnvironmentVariable('ENABLE_ENTRA_LOGIN', 'true'))
+
+// Set by infra/deploy.sh: true when the LangSmith API key exists in Key Vault.
+param enableLangSmith = bool(readEnvironmentVariable('ENABLE_LANGSMITH', 'false'))

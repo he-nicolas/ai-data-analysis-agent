@@ -46,8 +46,10 @@ be recreated with one command, and data processing within the EU.
 
 - Cold starts: the first request after an idle period waits for both containers to start.
 - Session state is lost when the backend scales to zero or is redeployed.
-- No Azure credentials are stored anywhere for model access. Third-party secrets (Groq,
-  LangSmith) are not used in Azure yet; LangSmith tracing is off there.
+- No Azure credentials are stored anywhere for model access. The only third-party secret, the
+  LangSmith API key, is stored by hand in Key Vault and read by the backend identity, which is
+  granted access to that single secret, not the whole vault. Without that secret, the
+  deployment runs with tracing off.
 - Azure OpenAI and Key Vault endpoints are reachable from the internet, but reject every request
   without an authorized identity. Moving to private endpoints later requires recreating the
   Container Apps environment with a custom VNet.
