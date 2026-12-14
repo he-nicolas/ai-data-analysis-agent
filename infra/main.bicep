@@ -60,3 +60,4 @@ output keyVaultName string = resources.outputs.keyVaultName
 output loginSecretName string = resources.outputs.loginSecretName
 output loginAppId string = resources.outputs.loginAppId
 output githubDeployerClientId string = resources.outputs.githubDeployerClientId
+output githubEvaluatorClientId string = resources.outputs.githubEvaluatorClientId

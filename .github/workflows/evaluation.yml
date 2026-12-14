@@ -1,29 +1,68 @@
 name: Evaluation
 
+# Runs the golden-set evaluation against Azure OpenAI. Manual only: it calls real models,
+# costs about EUR 0.10 per run and isn't deterministic, so it doesn't gate commits.
 on:
   workflow_dispatch:
+    inputs:
+      guard_models:
+        description: "Guard models to compare (comma-separated, empty to skip)"
+        required: false
+        default: "gpt-4.1-nano,gpt-4.1-mini"
+
+permissions: {}
 
 jobs:
-  manual-eval:
+  evaluate:
     runs-on: ubuntu-latest
+    environment: evaluation # the Azure identity trusts only this environment
+    timeout-minutes: 30
+
+    permissions:
+      id-token: write # request the OIDC token for the Azure login
+      contents: read
 
     steps:
       - uses: actions/checkout@v5
 
-      - uses: actions/setup-python@v6
+      - uses: astral-sh/setup-uv@v7
         with:
           python-version: "3.12"
+          enable-cache: true
 
-      - name: Install dependencies
-        run: pip install -e .
+      - name: Install dependencies (from uv.lock)
+        run: uv sync --frozen --no-default-groups
+
+      - name: Azure login (OIDC)
+        uses: azure/login@v3
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
 
       - name: Run golden-set evaluation
         env:
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-        run: python evaluation/eval_harness.py
+          LLM_PROVIDER: azure_openai
+          AZURE_OPENAI_ENDPOINT: ${{ vars.AZURE_OPENAI_ENDPOINT }}
+          LLM_MODEL: gpt-4.1-mini
+          GUARD_LLM_MODEL: gpt-4.1-mini
+          GUARD_MODELS: ${{ inputs.guard_models }}
+        run: |
+          if [[ -n "$GUARD_MODELS" ]]; then
+            uv run --no-sync python evaluation/eval_harness.py --guard-models "$GUARD_MODELS"
+          else
+            uv run --no-sync python evaluation/eval_harness.py
+          fi
+          # Committed reports are in the same folder: keep only the one this run wrote.
+          mkdir -p eval-output
+          latest=$(ls -t evaluation/reports/report_*.json | head -1)
+          cp "$latest" "${latest%.json}.md" eval-output/
+
+      - name: Add report to the run summary
+        run: cat eval-output/*.md >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload eval report
         uses: actions/upload-artifact@v4
         with:
           name: eval-report
-          path: evaluation/reports/
+          path: eval-output/

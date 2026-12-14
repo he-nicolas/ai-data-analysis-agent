@@ -175,7 +175,7 @@ LLM_MODEL=gpt-4.1-mini GUARD_LLM_MODEL=gpt-4.1-mini \
 uv run python evaluation/eval_harness.py --guard-models gpt-4.1-nano,gpt-4.1-mini
 ```
 
-Each run writes a JSON and a Markdown report to `evaluation/reports/`.
+Each run writes a JSON and a Markdown report to `evaluation/reports/`. The same run can be started on GitHub: Actions → Evaluation → Run workflow.
 
 ### Results
 
@@ -214,7 +214,7 @@ Three GitHub Actions workflows:
 
 - **`ci.yml`** - lint and unit tests on every push and pull request.
 - **`cd.yml`** - on merge to `main`, builds the backend/frontend images for `linux/amd64`, pushes them to GHCR tagged with the commit SHA, and deploys them to Azure Container Apps. The Azure login uses OIDC federation (no stored credentials), and the pipeline identity may only update the container apps; infrastructure changes go through `infra/deploy.sh`. See [ADR 0005](docs/adr/0005-cd-with-github-oidc.md).
-- **`evaluation.yml`** - runs `evaluation/eval_harness.py` via manual trigger, kept separate from `ci.yml` since it calls a real LLM and isn't deterministic, so it shouldn't gate every commit.
+- **`evaluation.yml`** - runs the golden-set evaluation against Azure OpenAI on manual trigger and attaches the report to the run summary. It is kept separate from `ci.yml` because it calls real models (about €0.10 per run) and isn't deterministic, so it shouldn't gate every commit. The Azure login uses OIDC with its own identity, which may only call Azure OpenAI.
 
 ## Observability
 
@@ -238,7 +238,7 @@ Two complementary tools:
 - The backend API has no authentication of its own: in Azure it is reachable only from the frontend (internal ingress), and the frontend requires an Entra ID login. Session isolation between users relies on an unguessable session ID.
 - The evaluation covers 58 questions on the two example data sources. It catches regressions, but doesn't measure quality on uploaded files with other structures.
 - The backend runs as a single replica: chat memory and uploaded files live in the container, so they are lost when it scales to zero or is redeployed.
-- This project is built to demonstrate the engineering practices that real-world agentic systems require in production rather than to be a finished, large-scale product. Scaling this to serve many users in a regulated or high-stakes environment would mean additional work (authentication, secrets management, redundancy), but the core engineering approach here reflects how those systems are actually built.
+- Serving many users in a regulated or high-stakes environment would need further work: chat memory and uploads in shared storage so the backend can scale out, per-user rate limits and token budgets, private networking for Azure OpenAI and Key Vault (see [ADR 0003](docs/adr/0003-azure-container-apps-deployment.md)), and a larger evaluation set with held-out refusal cases.
 
 ## License
 
