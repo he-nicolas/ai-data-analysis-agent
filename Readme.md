@@ -65,32 +65,26 @@ src/ai_data_analysis_agent/
   core/                      # Config, logging, LLM provider abstraction, guardrail, file storage, prompts
   tools/                     # SQL/Excel tool implementations and their validation logic
 streamlit_app/
-  app.py, components.py      # Chat frontend
+  app.py                     # Chat frontend
 tests/
   test_sql_validation.py
   test_excel_validation.py
+  test_llm_providers.py
+docs/adr/                    # Architecture decision records
 ```
 
 ## Getting started
 
-# Create env file
-cp .env.example .env   # fill in your LLM provider and LangSmith API key
-
-# Run backend
-uv run uvicorn ai_data_analysis_agent.main:app --reload &
-
-# Run frontend
-uv run streamlit run streamlit_app/app.py
 ### Local development (no Docker)
 
 ```bash
 git clone <repo-url>
 cd ai-data-analysis-agent
-uv sync
-cp .env.example .env   # fill in your LLM provider and langsmith API key
+uv sync                # installs backend, frontend and dev dependencies
+cp .env.example .env   # fill in your LLM provider and LangSmith API key
 
-uvicorn ai_data_analysis_agent.main:app --reload &
-streamlit run streamlit_app/app.py
+uv run uvicorn ai_data_analysis_agent.main:app --reload &
+uv run streamlit run streamlit_app/app.py
 ```
 
 ### With Docker Compose
@@ -110,16 +104,25 @@ Backend: `http://localhost:8000` (health check at `/health`)
 docker compose -f docker/docker-compose.yml -f docker/docker-compose.prod.yml up -d
 ```
 
+The images are multi-stage builds that install dependencies from `uv.lock` and run as a non-root user. When building on Apple silicon for an x86 host, set the platform explicitly:
+
+```bash
+docker buildx build --platform linux/amd64 -f docker/backend.Dockerfile -t agent-backend .
+docker buildx build --platform linux/amd64 -f docker/frontend.Dockerfile -t agent-frontend .
+```
+
 ## Configuration
 
 Environment variables (see `.env.example`):
 
 | Variable | Purpose |
 |---|---|
-| `LLM_PROVIDER` | `groq` or `openai` |
+| `LLM_PROVIDER` | `groq`, `openai` or `azure_openai` |
 | `GROQ_API_KEY` / `OPENAI_API_KEY` | Credentials for the selected provider |
-| `LLM_MODEL` | Model used by the main agent |
-| `GUARD_LLM_MODEL` | Smaller/cheaper model used for the answerability check |
+| `AZURE_OPENAI_ENDPOINT` | Azure OpenAI / Foundry resource endpoint, e.g. `https://<resource>.openai.azure.com` |
+| `AZURE_OPENAI_API_KEY` | Optional. If empty, Entra ID is used (`az login` locally, managed identity in Azure) |
+| `LLM_MODEL` | Model used by the main agent (deployment name for `azure_openai`) |
+| `GUARD_LLM_MODEL` | Smaller/cheaper model used for the answerability check (deployment name for `azure_openai`) |
 | `LANGSMITH_API_KEY`, `LANGSMITH_TRACING`, `LANGSMITH_PROJECT` | Tracing config |
 
 ## Safety measures
@@ -164,7 +167,7 @@ Agent runs are traced via LangSmith - both the LangChain-native agent execution 
 - LangChain / LangGraph for agent orchestration
 - FastAPI (backend), Streamlit (frontend)
 - SQLite, pandas/openpyxl
-- Groq / OpenAI as LLM providers
+- Groq / OpenAI / Azure OpenAI (Microsoft Foundry) as LLM providers
 - LangSmith for tracing
 - Docker / Docker Compose
 
