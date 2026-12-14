@@ -177,7 +177,10 @@ Three GitHub Actions workflows:
 
 ## Observability
 
-Agent runs are traced via LangSmith (locally: the project from `.env`; in Azure: `prod-ai-data-analysis-agent`, EU endpoint) - both the LangChain-native agent execution and the additional LLM calls made outside of it (e.g., the answerability check, SQL query correction) are traced.
+Two complementary tools:
+
+- **LangSmith**: what the agent did. Prompts, tool calls, generated SQL/pandas code and answers, including the LLM calls made outside LangChain (answerability check, SQL correction). Locally it uses the project from `.env`; in Azure, `prod-ai-data-analysis-agent` on the EU endpoint.
+- **Application Insights** (OpenTelemetry, Azure only): how the service behaves. Each request carries the attributes `app.data_source`, `app.source_type`, `app.answerable` and `app.session_id`. Every model call is recorded with its model, token usage and duration, while prompt and completion content is not captured. Logs are correlated with their request. Telemetry is enabled only when `APPLICATIONINSIGHTS_CONNECTION_STRING` is set, and ingestion authenticates with the backend's managed identity. See [ADR 0006](docs/adr/0006-opentelemetry-application-insights.md).
 
 ## Tech stack
 
@@ -185,7 +188,7 @@ Agent runs are traced via LangSmith (locally: the project from `.env`; in Azure:
 - FastAPI (backend), Streamlit (frontend)
 - SQLite, pandas/openpyxl
 - Groq / OpenAI / Azure OpenAI (Microsoft Foundry) as LLM providers
-- LangSmith for tracing
+- LangSmith for LLM tracing, OpenTelemetry + Application Insights for service telemetry
 - Docker / Docker Compose
 - Azure Container Apps, Azure OpenAI (Microsoft Foundry), Bicep
 
