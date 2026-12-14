@@ -29,6 +29,15 @@ be recreated with one command, and data processing within the EU.
 - Model deployments use **Data Zone Standard (EU)**: prompts are processed within the EU.
 - Images come from **GitHub Container Registry** (public; the images contain no secrets) to avoid
   a fixed registry cost. Deployments reference the immutable commit-SHA tag, not `latest`.
+- **Identity-based protection only, no private networking.** Azure OpenAI and Key Vault keep
+  public network access enabled: Container Apps without a custom VNet reach them over their
+  public endpoints. Every request needs an Entra ID identity with the right role (API keys are
+  disabled), but there is no second, network-level layer. The production alternative is a
+  custom VNet for the Container Apps environment plus private endpoints for Azure OpenAI and
+  Key Vault with public access disabled. That adds defense in depth, a smaller attack surface,
+  control over outbound traffic, and is often a compliance requirement. It was left out because
+  it costs about €16/month (two private endpoints and their private DNS zones), requires
+  recreating the environment, and the demo processes no sensitive data.
 - Everything is defined in **Bicep** (`infra/`): a subscription-scope entry point creates the
   resource group, so `az deployment sub create` recreates the environment and deleting the
   resource group removes it.
@@ -39,5 +48,8 @@ be recreated with one command, and data processing within the EU.
 - Session state is lost when the backend scales to zero or is redeployed.
 - No Azure credentials are stored anywhere for model access. Third-party secrets (Groq,
   LangSmith) are not used in Azure yet; LangSmith tracing is off there.
+- Azure OpenAI and Key Vault endpoints are reachable from the internet, but reject every request
+  without an authorized identity. Moving to private endpoints later requires recreating the
+  Container Apps environment with a custom VNet.
 - Switching to ACR later only changes the image references and adds an `AcrPull` role
   assignment for the managed identity.
