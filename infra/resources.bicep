@@ -22,7 +22,7 @@ param langSmithEndpoint string = 'https://eu.api.smith.langchain.com'
 param githubRepository string
 param langSmithProject string = 'prod-ai-data-analysis-agent'
 
-@description('Azure OpenAI deployments: the agent model and the cheaper guard model.')
+@description('Azure OpenAI deployments: the agent model (also used as guard) and a cheaper model kept for guard comparisons in the evaluation.')
 param chatModel object = {
   name: 'gpt-4.1-mini'
   version: '2025-04-14'
@@ -342,7 +342,8 @@ resource backend 'Microsoft.App/containerApps@2025-01-01' = {
             { name: 'LLM_PROVIDER', value: 'azure_openai' }
             { name: 'AZURE_OPENAI_ENDPOINT', value: 'https://${openAIName}.openai.azure.com' }
             { name: 'LLM_MODEL', value: chatDeployment.name }
-            { name: 'GUARD_LLM_MODEL', value: guardDeployment.name }
+            // gpt-4.1-mini as guard: nano over-refused valid questions in the evaluation (see ADR 0007).
+            { name: 'GUARD_LLM_MODEL', value: chatDeployment.name }
             { name: 'AZURE_CLIENT_ID', value: backendIdentity.properties.clientId } // selects the identity for DefaultAzureCredential
             // OpenTelemetry -> Application Insights (see core/telemetry.py)
             { name: 'APPLICATIONINSIGHTS_CONNECTION_STRING', value: appInsights.properties.ConnectionString }
