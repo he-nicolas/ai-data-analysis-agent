@@ -12,7 +12,8 @@ cd "$(dirname "$0")/.."
 
 LOCATION="germanywestcentral"
 RESOURCE_GROUP="rg-ai-data-analysis-agent"
-SECRET_NAME="frontend-entra-client-secret"
+LOGIN_SECRET="frontend-entra-client-secret"
+LANGSMITH_SECRET="langsmith-api-key"   # optional, stored by hand; enables tracing when present
 
 : "${IMAGE_TAG:?Set IMAGE_TAG to the commit SHA of the images to deploy}"
 export IMAGE_TAG
@@ -26,10 +27,10 @@ deploy() {
     --query properties.outputs --output json
 }
 
-login_secret_exists() {
+secret_exists() {
   local vault
   vault=$(az keyvault list --resource-group "$RESOURCE_GROUP" --query "[0].name" --output tsv 2>/dev/null || true)
-  [[ -n "$vault" ]] && az keyvault secret show --vault-name "$vault" --name "$SECRET_NAME" \
+  [[ -n "$vault" ]] && az keyvault secret show --vault-name "$vault" --name "$1" \
     --query id --output tsv >/dev/null 2>&1
 }
 
@@ -42,7 +43,10 @@ if ! az group exists --name "$RESOURCE_GROUP" | grep -q true; then
   done
 fi
 
-if login_secret_exists; then
+if secret_exists "$LANGSMITH_SECRET"; then export ENABLE_LANGSMITH=true; else export ENABLE_LANGSMITH=false; fi
+echo "LangSmith tracing: $ENABLE_LANGSMITH" >&2
+
+if secret_exists "$LOGIN_SECRET"; then
   outputs=$(deploy true)
 else
   outputs=$(deploy false)

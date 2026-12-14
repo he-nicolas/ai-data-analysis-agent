@@ -24,6 +24,9 @@ param developerPrincipalId string = ''
 @description('Require Entra ID login on the frontend (false only while bootstrapping; see infra/deploy.sh).')
 param enableEntraLogin bool = true
 
+@description('Send backend traces to LangSmith; set by infra/deploy.sh when the API key is in Key Vault.')
+param enableLangSmith bool = false
+
 resource rg 'Microsoft.Resources/resourceGroups@2024-03-01' = {
   name: resourceGroupName
   location: location
@@ -42,6 +45,7 @@ module resources 'resources.bicep' = {
     frontendImage: frontendImage
     developerPrincipalId: developerPrincipalId
     enableEntraLogin: enableEntraLogin
+    enableLangSmith: enableLangSmith
   }
 }
 
