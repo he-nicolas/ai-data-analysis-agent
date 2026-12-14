@@ -41,7 +41,7 @@ flowchart TB
 ```
 .github/workflows/
   ci.yml                     # Lint + unit tests, on every push/PR
-  cd.yml                     # Build and push images to GHCR, on merge to main
+  cd.yml                     # Build images, push to GHCR, deploy to Azure (OIDC), on merge to main
   evaluation.yml             # Manually-triggered evaluation runs
 data/
   example_db/                # Sample SQLite database
@@ -103,8 +103,11 @@ The Azure environment is defined in Bicep (`infra/`): Azure Container Apps (inte
 
 ```bash
 az login
-IMAGE_TAG=<commit-sha> infra/deploy.sh   # images pushed to GHCR by the CD workflow
+infra/deploy.sh                          # keeps the currently deployed images
+IMAGE_TAG=<commit-sha> infra/deploy.sh   # or: deploy the images of a specific commit
 ```
+
+New app versions are deployed by the CD workflow on every merge to `main`; `infra/deploy.sh` is for infrastructure changes and for creating the environment from scratch (the CD workflow then needs the GitHub environment `production` with the variables `AZURE_CLIENT_ID` (output `githubDeployerClientId`), `AZURE_TENANT_ID` and `AZURE_SUBSCRIPTION_ID`).
 
 Optional LangSmith tracing (project `prod-ai-data-analysis-agent`): store the API key once in Key Vault, and the next deployment enables it. The backend can read only this one secret.
 
@@ -169,7 +172,7 @@ This runs the question sets in `evaluation/datasets/` against the live agents an
 Three GitHub Actions workflows:
 
 - **`ci.yml`** - lint and unit tests on every push and pull request.
-- **`cd.yml`** - on merge to `main`, builds the backend/frontend images for `linux/amd64` and pushes them to GHCR, tagged with the commit SHA.
+- **`cd.yml`** - on merge to `main`, builds the backend/frontend images for `linux/amd64`, pushes them to GHCR tagged with the commit SHA, and deploys them to Azure Container Apps. The Azure login uses OIDC federation (no stored credentials), and the pipeline identity may only update the container apps; infrastructure changes go through `infra/deploy.sh`. See [ADR 0005](docs/adr/0005-cd-with-github-oidc.md).
 - **`evaluation.yml`** - runs `evaluation/eval_harness.py` via manual trigger, kept separate from `ci.yml` since it calls a real LLM and isn't deterministic, so it shouldn't gate every commit.
 
 ## Observability

@@ -1,7 +1,8 @@
 name: CD
 
-# Builds the backend and frontend images for linux/amd64 and pushes them to GHCR,
-# tagged with the commit SHA (immutable, used for deployments) and `latest`.
+# Builds the backend and frontend images for linux/amd64, pushes them to GHCR (tagged with
+# the commit SHA and `latest`), then deploys them to Azure Container Apps.
+# Azure login uses OIDC federation: no Azure credentials are stored in GitHub.
 on:
   push:
     branches:
@@ -44,3 +45,51 @@ jobs:
             ghcr.io/${{ github.repository_owner }}/agent-${{ matrix.image }}:latest
           cache-from: type=gha,scope=${{ matrix.image }}
           cache-to: type=gha,mode=max,scope=${{ matrix.image }}
+
+  deploy:
+    needs: build-and-push
+    runs-on: ubuntu-latest
+    environment: production # the Azure identity trusts only this environment
+
+    permissions:
+      id-token: write # request the OIDC token for the Azure login
+      contents: read
+
+    concurrency:
+      group: production-deploy
+      cancel-in-progress: false
+
+    env:
+      RESOURCE_GROUP: rg-ai-data-analysis-agent
+      IMAGE_PREFIX: ghcr.io/${{ github.repository_owner }}/agent
+      IMAGE_TAG: ${{ github.sha }}
+
+    steps:
+      - name: Azure login (OIDC)
+        uses: azure/login@v3
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Deploy new images
+        run: |
+          for app in backend frontend; do
+            echo "Updating aida-$app to $IMAGE_PREFIX-$app:$IMAGE_TAG"
+            az containerapp update --name "aida-$app" --resource-group "$RESOURCE_GROUP" \
+              --image "$IMAGE_PREFIX-$app:$IMAGE_TAG" --output none
+          done
+
+      - name: Check new revisions
+        run: |
+          for app in backend frontend; do
+            latest=$(az containerapp revision list --name "aida-$app" --resource-group "$RESOURCE_GROUP" \
+              --query "[?properties.active] | sort_by(@, &properties.createdTime) | [-1]" --output json)
+            revision=$(jq -r '.name' <<<"$latest")
+            provisioning=$(jq -r '.properties.provisioningState' <<<"$latest")
+            health=$(jq -r '.properties.healthState' <<<"$latest")
+            image=$(jq -r '.properties.template.containers[0].image' <<<"$latest")
+            echo "aida-$app: $revision provisioning=$provisioning health=$health image=$image"
+            [[ "$provisioning" == "Provisioned" && "$health" != "Unhealthy" && "$image" == *":$IMAGE_TAG" ]] || {
+              echo "::error::aida-$app revision $revision is not healthy or runs the wrong image"; exit 1; }
+          done
