@@ -80,7 +80,7 @@ docs/adr/                    # Architecture decision records
 ```bash
 git clone <repo-url>
 cd ai-data-analysis-agent
-uv sync
+uv sync                # installs backend, frontend and dev dependencies
 cp .env.example .env   # fill in your LLM provider and LangSmith API key
 
 uv run uvicorn ai_data_analysis_agent.main:app --reload &
@@ -102,6 +102,13 @@ Backend: `http://localhost:8000` (health check at `/health`)
 
 ```bash
 docker compose -f docker/docker-compose.yml -f docker/docker-compose.prod.yml up -d
+```
+
+The images are multi-stage builds that install dependencies from `uv.lock` and run as a non-root user. When building on Apple silicon for an x86 host, set the platform explicitly:
+
+```bash
+docker buildx build --platform linux/amd64 -f docker/backend.Dockerfile -t agent-backend .
+docker buildx build --platform linux/amd64 -f docker/frontend.Dockerfile -t agent-frontend .
 ```
 
 ## Configuration

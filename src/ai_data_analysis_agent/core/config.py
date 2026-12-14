@@ -25,7 +25,7 @@ class Settings:
     LLM_MODEL: str = _env("LLM_MODEL", "openai/gpt-oss-20b")
     GUARD_LLM_MODEL: str = _env("GUARD_LLM_MODEL", "openai/gpt-oss-20b")
 
-    EXAMPLE_DB = _env("EXAMPLE_DB")
-    EXAMPLE_FILE = _env("EXAMPLE_FILE")
-
-    UPLOAD_DIR = _env("UPLOAD_DIR")
+    # Paths are relative to the working directory (repo root locally, /app in the image).
+    EXAMPLE_DB: str = _env("EXAMPLE_DB", "data/example_db/Digital-Music-Store.db")
+    EXAMPLE_FILE: str = _env("EXAMPLE_FILE", "data/example_file/Product-Sales-Region.xlsx")
+    UPLOAD_DIR: str = _env("UPLOAD_DIR", "data/uploaded_files")
