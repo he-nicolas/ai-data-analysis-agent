@@ -79,12 +79,17 @@ def is_answerable(
     user_input: str,
     source_type: SourceType,
     config: Optional[RunnableConfig] = None,
+    schema: Optional[str] = None,
 ) -> bool:
     """
     Check whether `user_input` can plausibly be answered using the connected
     data source's schema, before letting the agent attempt a full run.
+
+    `schema` can be passed in when the caller has already built it (run_agent does,
+    to share it with the agent); otherwise it is looked up here.
     """
-    schema = get_schema_context(source_type, config)
+    if schema is None:
+        schema = get_schema_context(source_type, config)
 
     if not schema:
         logger.warning(

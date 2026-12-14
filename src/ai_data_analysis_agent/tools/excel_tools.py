@@ -23,6 +23,7 @@ MAX_RESULT_CHARS = 4000
 MAX_ROWS_IN_RESULT = 200
 CODE_EXEC_TIMEOUT_SECONDS = 10
 CODE_EXEC_MEMORY_LIMIT_BYTES = 1024 * 1024 * 1024  # 1 GB
+CATEGORICAL_MAX_VALUES = 20  # text columns with at most this many distinct values
 CODE_GEN_MAX_ATTEMPTS = 2
 
 
@@ -122,7 +123,17 @@ def excel_schema(config: RunnableConfig, sheet_name: Optional[str] = None) -> st
         for col in df.columns:
             dtype = str(df[col].dtype)
             n_null = int(df[col].isna().sum())
-            sample = df[col].dropna().head(3).tolist()
+            values = df[col].dropna()
+            unique = values.unique()
+            # Categorical text columns: list every value, so filters on values outside the
+            # first rows (e.g. a payment method) are recognised and spelled exactly.
+            if values.dtype == object or str(values.dtype) in ("str", "string", "category"):
+                if 0 < len(unique) <= CATEGORICAL_MAX_VALUES:
+                    lines.append(
+                        f"- {col} | dtype={dtype} | nulls={n_null} | values={sorted(map(str, unique))}"
+                    )
+                    continue
+            sample = values.head(3).tolist()
             lines.append(f"- {col} | dtype={dtype} | nulls={n_null} | sample={sample}")
 
         logger.info(
