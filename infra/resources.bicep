@@ -17,6 +17,9 @@ param enableEntraLogin bool
 param enableLangSmith bool
 
 param langSmithEndpoint string = 'https://eu.api.smith.langchain.com'
+
+@description('GitHub repository (owner/name) whose CD workflow may deploy new images.')
+param githubRepository string
 param langSmithProject string = 'prod-ai-data-analysis-agent'
 
 @description('Azure OpenAI deployments: the agent model and the cheaper guard model.')
@@ -220,6 +223,41 @@ resource developerLoginAssignment 'Microsoft.Graph/appRoleAssignedTo@v1.0' = if 
 }
 
 // ---------------------------------------------------------------------------
+// GitHub Actions deployer: OIDC federation, no stored credentials
+// ---------------------------------------------------------------------------
+// Trusts only workflow runs of this repository in the GitHub environment "production".
+resource githubDeployer 'Microsoft.ManagedIdentity/userAssignedIdentities@2023-01-31' = {
+  name: '${namePrefix}-github-deployer-id'
+  location: location
+}
+
+resource githubDeployerFederation 'Microsoft.ManagedIdentity/userAssignedIdentities/federatedIdentityCredentials@2023-01-31' = {
+  parent: githubDeployer
+  name: 'github-production'
+  properties: {
+    issuer: 'https://token.actions.githubusercontent.com'
+    subject: 'repo:${githubRepository}:environment:production'
+    audiences: ['api://AzureADTokenExchange']
+  }
+}
+
+// Least privilege: may update container apps (new images), nothing else - no role
+// assignments, no Key Vault, no Azure OpenAI. Infrastructure changes stay with infra/deploy.sh.
+var containerAppsContributorRoleId = subscriptionResourceId(
+  'Microsoft.Authorization/roleDefinitions',
+  '358470bc-b998-42bd-ab17-a7e34c199c0f'
+)
+
+resource githubDeployerAccess 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
+  name: guid(resourceGroup().id, githubDeployer.id, containerAppsContributorRoleId)
+  properties: {
+    roleDefinitionId: containerAppsContributorRoleId
+    principalId: githubDeployer.properties.principalId
+    principalType: 'ServicePrincipal'
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Container Apps
 // ---------------------------------------------------------------------------
 resource env 'Microsoft.App/managedEnvironments@2025-01-01' = {
@@ -407,4 +445,5 @@ output azureOpenAIEndpoint string = 'https://${openAIName}.openai.azure.com'
 output keyVaultName string = keyVault.name
 output loginSecretName string = loginSecretName
 output langSmithSecretName string = langSmithSecretName
+output githubDeployerClientId string = githubDeployer.properties.clientId
 output loginAppId string = loginApp.appId

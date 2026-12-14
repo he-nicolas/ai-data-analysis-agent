@@ -21,6 +21,9 @@ param frontendImage string
 @description('Object ID of the developer/admin user: gets Azure OpenAI and Key Vault access and is allowed to sign in to the frontend (optional).')
 param developerPrincipalId string = ''
 
+@description('GitHub repository (owner/name) whose CD workflow may deploy new images.')
+param githubRepository string = 'he-nicolas/ai-data-analysis-agent'
+
 @description('Require Entra ID login on the frontend (false only while bootstrapping; see infra/deploy.sh).')
 param enableEntraLogin bool = true
 
@@ -46,6 +49,7 @@ module resources 'resources.bicep' = {
     developerPrincipalId: developerPrincipalId
     enableEntraLogin: enableEntraLogin
     enableLangSmith: enableLangSmith
+    githubRepository: githubRepository
   }
 }
 
@@ -55,3 +59,4 @@ output azureOpenAIEndpoint string = resources.outputs.azureOpenAIEndpoint
 output keyVaultName string = resources.outputs.keyVaultName
 output loginSecretName string = resources.outputs.loginSecretName
 output loginAppId string = resources.outputs.loginAppId
+output githubDeployerClientId string = resources.outputs.githubDeployerClientId
