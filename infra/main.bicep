@@ -1,6 +1,5 @@
 // Entry point: creates the resource group and everything in it.
-// Deploy with:
-//   az deployment sub create -l germanywestcentral -f infra/main.bicep -p infra/main.bicepparam
+// Deploy with infra/deploy.sh (handles the one-time login secret bootstrap).
 targetScope = 'subscription'
 
 @description('Azure region for all resources.')
@@ -19,8 +18,11 @@ param backendImage string
 @description('Container image for the frontend (Streamlit).')
 param frontendImage string
 
-@description('Object ID of a user or group that gets access to Azure OpenAI for local development (optional).')
+@description('Object ID of the developer/admin user: gets Azure OpenAI and Key Vault access and is allowed to sign in to the frontend (optional).')
 param developerPrincipalId string = ''
+
+@description('Require Entra ID login on the frontend (false only while bootstrapping; see infra/deploy.sh).')
+param enableEntraLogin bool = true
 
 resource rg 'Microsoft.Resources/resourceGroups@2024-03-01' = {
   name: resourceGroupName
@@ -39,9 +41,13 @@ module resources 'resources.bicep' = {
     backendImage: backendImage
     frontendImage: frontendImage
     developerPrincipalId: developerPrincipalId
+    enableEntraLogin: enableEntraLogin
   }
 }
 
 output resourceGroupName string = rg.name
 output frontendUrl string = resources.outputs.frontendUrl
 output azureOpenAIEndpoint string = resources.outputs.azureOpenAIEndpoint
+output keyVaultName string = resources.outputs.keyVaultName
+output loginSecretName string = resources.outputs.loginSecretName
+output loginAppId string = resources.outputs.loginAppId

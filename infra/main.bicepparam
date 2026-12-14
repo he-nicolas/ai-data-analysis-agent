@@ -9,3 +9,6 @@ param frontendImage = 'ghcr.io/he-nicolas/agent-frontend:${imageTag}'
 // Your Entra object ID, for keyless local access to Azure OpenAI (optional):
 //   export DEVELOPER_PRINCIPAL_ID=$(az ad signed-in-user show --query id -o tsv)
 param developerPrincipalId = readEnvironmentVariable('DEVELOPER_PRINCIPAL_ID', '')
+
+// Set by infra/deploy.sh: false only for the first deployment, before the login secret exists.
+param enableEntraLogin = bool(readEnvironmentVariable('ENABLE_ENTRA_LOGIN', 'true'))
