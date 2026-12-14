@@ -28,6 +28,9 @@ dependencies = [
   "opentelemetry-util-genai>=1.1b0,<1.2",
 ]
 
+[project.scripts]
+aida-mcp = "ai_data_analysis_agent.mcp_server:main"
+
 [build-system]
 requires = ["setuptools>=68", "wheel"]
 build-backend = "setuptools.build_meta"
@@ -62,7 +65,10 @@ dev = [
   "flake8-pyproject>=1.2.4",
   "ipykernel>=7.3.0",
 ]
+mcp = [
+    "mcp>=2.3.0",
+]
 
 [tool.uv]
 # Local `uv sync` installs everything; images select only what they need.
-default-groups = ["dev", "frontend"]
+default-groups = ["dev", "frontend", "mcp"]

@@ -111,6 +111,7 @@ The whole environment, including the Entra ID app registration for the sign-in, 
 | [0005](docs/adr/0005-cd-with-github-oidc.md) | CD with GitHub Actions and OIDC federation |
 | [0006](docs/adr/0006-opentelemetry-application-insights.md) | OpenTelemetry to Application Insights, alongside LangSmith |
 | [0007](docs/adr/0007-guard-model.md) | gpt-4.1-mini as the answerability guard |
+| [0008](docs/adr/0008-mcp-server.md) | Local MCP server that exposes only the full agent |
 
 ## Project structure
 
@@ -138,6 +139,7 @@ notebooks/
   01_example_db_setup.ipynb  # How the example SQLite DB was built
 src/ai_data_analysis_agent/
   agents/agent.py            # Agent construction and orchestration
+  mcp_server.py              # Local MCP server (aida-mcp)
   api/routes/                # FastAPI route handlers (query, file upload/removal, health)
   api/schemas.py             # Shared request validation (e.g. session_id format)
   core/                      # Config, logging, LLM provider abstraction, guardrail, file storage, prompts
@@ -150,6 +152,8 @@ tests/
   test_llm_providers.py
   test_telemetry.py
   test_eval_dataset.py       # Re-runs the reference queries of the evaluation sets
+  test_excel_pipeline.py
+  test_mcp_server.py
 docs/adr/                    # Architecture decision records
 ```
 
@@ -160,7 +164,7 @@ docs/adr/                    # Architecture decision records
 ```bash
 git clone <repo-url>
 cd ai-data-analysis-agent
-uv sync                # installs backend, frontend and dev dependencies
+uv sync                # installs backend, frontend, MCP and dev dependencies
 cp .env.example .env   # fill in your LLM provider and LangSmith API key
 
 uv run uvicorn ai_data_analysis_agent.main:app --reload &
@@ -202,6 +206,51 @@ az keyvault secret set --vault-name <key-vault-name> --name langsmith-api-key --
 The signed-in user gets keyless access to Azure OpenAI and Key Vault and is the only user allowed to sign in to the frontend. To give someone else access, assign them to the "AI Data Analysis Agent" enterprise application in Entra ID. The login client secret expires after 6 months; rotate it with `infra/set-login-secret.sh <login-app-id> <key-vault-name>`.
 
 To remove everything: `az group delete -n rg-ai-data-analysis-agent`, then delete the "AI Data Analysis Agent" app registration in Entra ID.
+
+### Using the agent from an MCP client
+
+`aida-mcp` is a local [MCP](https://modelcontextprotocol.io) server, so AI assistants such as Claude Code or Claude Desktop can ask the agent questions about the example data sources. It offers three read-only tools:
+
+| Tool | Purpose |
+|---|---|
+| `list_data_sources` | The example music database and the example sales Excel sheet |
+| `get_schema` | Tables or columns of a data source, with types and example values |
+| `ask_question` | Runs the full agent: answerability check, then the SQL or Excel agent |
+
+Every question goes through the same checks as in the web app. The assistant can't run its own SQL or code. Each question starts a new conversation, so it has to contain all context. See [ADR 0008](docs/adr/0008-mcp-server.md).
+
+The server runs on your machine and calls Azure OpenAI with your `az login`. Add it to Claude Code:
+
+```bash
+az login
+claude mcp add aida \
+  -e LLM_PROVIDER=azure_openai \
+  -e AZURE_OPENAI_ENDPOINT=https://<resource>.cognitiveservices.azure.com/ \
+  -e LLM_MODEL=gpt-4.1-mini -e GUARD_LLM_MODEL=gpt-4.1-mini \
+  -- uv run --directory /path/to/ai-data-analysis-agent aida-mcp
+```
+
+For Claude Desktop, add the same server to `claude_desktop_config.json`. Desktop apps don't load your shell's `PATH`, so use the full path to `uv` and pass a `PATH` that contains `az` (Entra ID sign-in uses the Azure CLI):
+
+```json
+{
+  "mcpServers": {
+    "aida": {
+      "command": "/Users/<you>/.local/bin/uv",
+      "args": ["run", "--directory", "/path/to/ai-data-analysis-agent", "aida-mcp"],
+      "env": {
+        "PATH": "/opt/homebrew/bin:/usr/bin:/bin",
+        "LLM_PROVIDER": "azure_openai",
+        "AZURE_OPENAI_ENDPOINT": "https://<resource>.cognitiveservices.azure.com/",
+        "LLM_MODEL": "gpt-4.1-mini",
+        "GUARD_LLM_MODEL": "gpt-4.1-mini"
+      }
+    }
+  }
+}
+```
+
+Any other provider from [Configuration](#configuration) works as well, e.g. `LLM_PROVIDER=groq` with `GROQ_API_KEY`. To try the tools without an assistant, use the MCP Inspector: `npx @modelcontextprotocol/inspector uv run aida-mcp`.
 
 ### Docker images
 
@@ -255,6 +304,8 @@ The unit tests make no LLM calls, so they are fast and deterministic. They cover
 - the SQL and Excel validation logic, which decides whether generated queries and code are safe to execute;
 - the LLM provider setup, including keyless Azure OpenAI access;
 - the telemetry setup;
+- the Excel code generation prompt;
+- the MCP server, through a real MCP client connected in memory;
 - the evaluation sets: every reference query is re-run against the data, so the expected answers stay correct.
 
 ## Evaluation
@@ -326,7 +377,7 @@ Two complementary tools:
 ## Tech stack
 
 - LangChain / LangGraph for agent orchestration
-- FastAPI (backend), Streamlit (frontend)
+- FastAPI (backend), Streamlit (frontend), MCP Python SDK (MCP server)
 - SQLite, pandas/openpyxl
 - Groq / OpenAI / Azure OpenAI (Microsoft Foundry) as LLM providers
 - LangSmith for LLM tracing, OpenTelemetry + Application Insights for service telemetry
