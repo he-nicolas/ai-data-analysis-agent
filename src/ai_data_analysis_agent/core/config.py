@@ -23,7 +23,7 @@ class Settings:
     LLM_PROVIDER: str = _env("LLM_PROVIDER", "groq")
     # For azure_openai, these are *deployment* names, not model names.
     LLM_MODEL: str = _env("LLM_MODEL", "openai/gpt-oss-20b")
-    GUARD_LLM_MODEL: str = _env("GUARD_LLM_MODEL", "llama-3.1-8b-instant")
+    GUARD_LLM_MODEL: str = _env("GUARD_LLM_MODEL", "openai/gpt-oss-20b")
 
     EXAMPLE_DB = _env("EXAMPLE_DB")
     EXAMPLE_FILE = _env("EXAMPLE_FILE")
