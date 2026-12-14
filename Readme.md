@@ -47,7 +47,7 @@ data/
   example_db/                # Sample SQLite database
   example_file/              # Sample Excel workbook
   uploaded_files/            # User-uploaded files
-infra/                       # Bicep: Azure Container Apps, Azure OpenAI, logging
+infra/                       # Bicep + deploy script: Container Apps, Azure OpenAI, Key Vault, Entra ID login
 docker/
   backend.Dockerfile
   frontend.Dockerfile
@@ -99,16 +99,16 @@ Backend: `http://localhost:8000` (health check at `/health`)
 
 ### Deploying to Azure
 
-The Azure environment is defined in Bicep (`infra/`): Azure Container Apps (internal backend, public frontend, both scaling to zero), Azure OpenAI with keyless managed-identity access, and Log Analytics. See [ADR 0003](docs/adr/0003-azure-container-apps-deployment.md).
+The Azure environment is defined in Bicep (`infra/`): Azure Container Apps (internal backend, public frontend behind Entra ID login, both scaling to zero), Azure OpenAI with keyless managed-identity access, Key Vault, and Log Analytics. See [ADR 0003](docs/adr/0003-azure-container-apps-deployment.md) and [ADR 0004](docs/adr/0004-frontend-entra-id-login.md).
 
 ```bash
 az login
-export IMAGE_TAG=<commit-sha>   # images pushed to GHCR by the CD workflow
-export DEVELOPER_PRINCIPAL_ID=$(az ad signed-in-user show --query id -o tsv)   # optional: keyless local access to Azure OpenAI
-az deployment sub create -l germanywestcentral -f infra/main.bicep -p infra/main.bicepparam
+IMAGE_TAG=<commit-sha> infra/deploy.sh   # images pushed to GHCR by the CD workflow
 ```
 
-The deployment outputs the frontend URL. To remove everything: `az group delete -n rg-ai-data-analysis-agent`.
+The signed-in user gets keyless access to Azure OpenAI and Key Vault and is the only user allowed to sign in to the frontend. To give someone else access, assign them to the "AI Data Analysis Agent" enterprise application in Entra ID. The login client secret expires after 6 months; rotate it with `infra/set-login-secret.sh <login-app-id> <key-vault-name>`.
+
+To remove everything: `az group delete -n rg-ai-data-analysis-agent`, then delete the "AI Data Analysis Agent" app registration in Entra ID.
 
 ### Docker images
 
@@ -182,7 +182,7 @@ Agent runs are traced via LangSmith - both the LangChain-native agent execution 
 
 ## Limitations
 
-- The API has no authentication. Session isolation relies on an unguessable session ID, not a login system.
+- The backend API has no authentication of its own: in Azure it is reachable only from the frontend (internal ingress), and the frontend requires an Entra ID login. Session isolation between users relies on an unguessable session ID.
 - The evaluation datasets are small and meant to demonstrate the approach (separating deterministic tests from LLM evaluation, checking guardrail behavior on both answerable and out-of-scope questions) rather than provide exhaustive coverage.
 - The backend runs as a single replica: chat memory and uploaded files live in the container, so they are lost when it scales to zero or is redeployed.
 - This project is built to demonstrate the engineering practices that real-world agentic systems require in production rather than to be a finished, large-scale product. Scaling this to serve many users in a regulated or high-stakes environment would mean additional work (authentication, secrets management, redundancy), but the core engineering approach here reflects how those systems are actually built.
