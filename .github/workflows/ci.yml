@@ -16,17 +16,16 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      - uses: actions/setup-python@v6
+      - uses: astral-sh/setup-uv@v7
         with:
           python-version: "3.12"
+          enable-cache: true
 
-      - name: Install dependencies
-        run: |
-          pip install -e .
-          pip install pytest ruff
+      - name: Install dependencies (from uv.lock)
+        run: uv sync --frozen
 
       - name: Lint
-        run: ruff check src/
+        run: uv run ruff check src tests
 
       - name: Unit tests
-        run: pytest tests -v
+        run: uv run pytest tests -v
