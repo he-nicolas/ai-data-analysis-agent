@@ -35,10 +35,12 @@ the guard on its own against both models:
 
 ## Consequences
 
-- The guard call is short (schema plus question, a one-word answer). The extra cost is about
-  €0.0001 per question, against roughly €0.0012 for a full answer.
+- The guard's answer is one word, but its input contains the full schema (about 1,300
+  tokens). On mini that costs about €0.0005 per question instead of €0.0001 on nano. In the
+  evaluation, the mean cost per question rose from €0.0012 to €0.0018: about €0.0004 from
+  the guard, and the rest because questions that were wrongly refused are now answered.
 - Wrong refusals are the more visible failure for users ("the tool cannot even count
-  customers"), so precision is worth the small cost.
+  customers"), so precision is worth the extra €0.0004 per question.
 - The revised guard prompt was written while looking at the evaluation's refusal cases, so
   its 100% may be optimistic. New refusal cases should be added without tuning the prompt
   on them first, to check that it generalises.

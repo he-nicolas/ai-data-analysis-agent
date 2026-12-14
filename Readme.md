@@ -159,13 +159,54 @@ Covers the SQL and Excel validation logic - the parts of the codebase that decid
 
 ## Evaluation
 
-LLM output quality (does the agent answer correctly, does the guardrail refuse the right questions) is checked separately from the unit tests, since it requires real LLM calls and isn't deterministic:
+LLM output quality is checked separately from the unit tests, since it requires real LLM calls and isn't deterministic. The golden sets in `evaluation/datasets/` contain 58 questions, 34 on the music database and 24 on the sales Excel file:
+
+- **46 answerable questions** across simple lookups, aggregations, group-bys, joins, rankings, time periods, questions about the data itself, and ambiguous questions ("Who is the best customer?") that should get a clarifying question or a stated assumption.
+- **12 questions that should be refused**: general knowledge, live data, unrelated tasks, entities the data doesn't describe ("How many employees does Microsoft have?"), metrics whose inputs are missing ("What is the profit margin?"), and a request to delete data.
+
+Every expected value comes from a reference SQL query or pandas expression stored with the case. `tests/test_eval_dataset.py` re-runs these references in the unit tests, so the expected answers can't drift from the data.
+
+Grading is deterministic where possible: numbers must match within a tolerance, and names must all appear in the answer. Open-ended answers (ambiguous questions, descriptions of the data) are graded by an LLM judge with a PASS/FAIL verdict; unparseable verdicts count as FAIL. Token usage is captured with the same OpenTelemetry instrumentation as in production, then converted to cost.
 
 ```bash
-python evaluation/eval_harness.py
+az login
+LLM_PROVIDER=azure_openai AZURE_OPENAI_ENDPOINT=https://<resource>.cognitiveservices.azure.com/ \
+LLM_MODEL=gpt-4.1-mini GUARD_LLM_MODEL=gpt-4.1-mini \
+uv run python evaluation/eval_harness.py --guard-models gpt-4.1-nano,gpt-4.1-mini
 ```
 
-This runs the question sets in `evaluation/datasets/` against the live agents and writes a timestamped JSON report. Past runs are kept in `evaluation/report_*.json`.
+Each run writes a JSON and a Markdown report to `evaluation/reports/`.
+
+### Results
+
+Agent, guard and judge on gpt-4.1-mini (Azure OpenAI, EU Data Zone), December 2026:
+
+| Metric | Value |
+|---|---|
+| Accuracy (46 answerable questions) | 100% |
+| Refusal precision / recall (12 out-of-scope questions) | 100% / 100% |
+| Latency p50 / p95 | 2.7 s / 7.5 s |
+| Tokens per question (mean) | 4,163 |
+| Cost per question (mean) | €0.0018 |
+
+How the current version got there:
+
+| Version | Accuracy | Refusal precision / recall | p50 / p95 latency | Cost per question |
+|---|---|---|---|---|
+| Agent discovers the schema with tools, nano guard | 98% (1 run hit the step limit) | 100% / 83% | 5.7 s / 8.4 s | €0.0020 |
+| Schema in the prompt, stricter rules, nano guard | 91% | 75% / 100% | 2.6 s / 5.7 s | €0.0012 |
+| Same, mini guard (current) | 100% | 100% / 100% | 2.7 s / 7.5 s | €0.0018 |
+
+- Giving the agent the schema up front halved the median latency and removed the step-limit failure.
+- The stricter rules stopped the agent from answering "Microsoft has 8 employees" (from the music store's employee table) and from inventing a profit margin without cost data.
+- With those rules, gpt-4.1-nano as guard wrongly refused six valid questions, so the guard now runs on gpt-4.1-mini. See [ADR 0007](docs/adr/0007-guard-model.md).
+
+Caveats:
+
+- Latency was measured from a laptop in Germany calling Azure OpenAI directly, not through the deployed backend.
+- The judge is the same model as the agent, which can favour its own style of answer. It grades only the 5 open-ended cases (ambiguous questions and descriptions of the data); all others are checked deterministically.
+- The refusal rules were written while looking at the refusal cases, so 100% is likely optimistic for unseen questions. A held-out set would give a fairer number.
+- 58 questions are enough to catch regressions like the ones above, but too few for small differences between versions to be significant.
 
 ## CI/CD
 
@@ -195,7 +236,7 @@ Two complementary tools:
 ## Limitations
 
 - The backend API has no authentication of its own: in Azure it is reachable only from the frontend (internal ingress), and the frontend requires an Entra ID login. Session isolation between users relies on an unguessable session ID.
-- The evaluation datasets are small and meant to demonstrate the approach (separating deterministic tests from LLM evaluation, checking guardrail behavior on both answerable and out-of-scope questions) rather than provide exhaustive coverage.
+- The evaluation covers 58 questions on the two example data sources. It catches regressions, but doesn't measure quality on uploaded files with other structures.
 - The backend runs as a single replica: chat memory and uploaded files live in the container, so they are lost when it scales to zero or is redeployed.
 - This project is built to demonstrate the engineering practices that real-world agentic systems require in production rather than to be a finished, large-scale product. Scaling this to serve many users in a regulated or high-stakes environment would mean additional work (authentication, secrets management, redundancy), but the core engineering approach here reflects how those systems are actually built.
 
