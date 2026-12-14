@@ -106,6 +106,12 @@ az login
 IMAGE_TAG=<commit-sha> infra/deploy.sh   # images pushed to GHCR by the CD workflow
 ```
 
+Optional LangSmith tracing (project `prod-ai-data-analysis-agent`): store the API key once in Key Vault, and the next deployment enables it. The backend can read only this one secret.
+
+```bash
+az keyvault secret set --vault-name <key-vault-name> --name langsmith-api-key --file <file-containing-the-key>
+```
+
 The signed-in user gets keyless access to Azure OpenAI and Key Vault and is the only user allowed to sign in to the frontend. To give someone else access, assign them to the "AI Data Analysis Agent" enterprise application in Entra ID. The login client secret expires after 6 months; rotate it with `infra/set-login-secret.sh <login-app-id> <key-vault-name>`.
 
 To remove everything: `az group delete -n rg-ai-data-analysis-agent`, then delete the "AI Data Analysis Agent" app registration in Entra ID.
@@ -168,7 +174,7 @@ Three GitHub Actions workflows:
 
 ## Observability
 
-Agent runs are traced via LangSmith - both the LangChain-native agent execution and the additional LLM calls made outside of it (e.g., the answerability check, SQL query correction) are traced.
+Agent runs are traced via LangSmith (locally: the project from `.env`; in Azure: `prod-ai-data-analysis-agent`, EU endpoint) - both the LangChain-native agent execution and the additional LLM calls made outside of it (e.g., the answerability check, SQL query correction) are traced.
 
 ## Tech stack
 

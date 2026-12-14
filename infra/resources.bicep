@@ -13,6 +13,12 @@ param developerPrincipalId string
 when false, the frontend rejects every request (401) - used once while bootstrapping.''')
 param enableEntraLogin bool
 
+@description('Send backend traces to LangSmith. Needs the API key in Key Vault (secret langsmith-api-key).')
+param enableLangSmith bool
+
+param langSmithEndpoint string = 'https://eu.api.smith.langchain.com'
+param langSmithProject string = 'prod-ai-data-analysis-agent'
+
 @description('Azure OpenAI deployments: the agent model and the cheaper guard model.')
 param chatModel object = {
   name: 'gpt-4.1-mini'
@@ -30,6 +36,7 @@ var openAIName = '${namePrefix}-openai-${suffix}'
 var keyVaultName = '${namePrefix}-kv-${suffix}'
 var frontendName = '${namePrefix}-frontend'
 var loginSecretName = 'frontend-entra-client-secret'
+var langSmithSecretName = 'langsmith-api-key'
 
 // Built-in role: Cognitive Services OpenAI User (call models, no management rights).
 var openAIUserRoleId = subscriptionResourceId(
@@ -164,6 +171,23 @@ resource frontendKeyVaultAccess 'Microsoft.Authorization/roleAssignments@2022-04
   }
 }
 
+// The backend may read only the LangSmith secret, not the rest of the vault.
+// The secret itself is created by hand (see README), so it is referenced, not declared.
+resource langSmithSecret 'Microsoft.KeyVault/vaults/secrets@2025-05-01' existing = if (enableLangSmith) {
+  parent: keyVault
+  name: langSmithSecretName
+}
+
+resource backendLangSmithSecretAccess 'Microsoft.Authorization/roleAssignments@2022-04-01' = if (enableLangSmith) {
+  name: guid(keyVault.id, langSmithSecretName, backendIdentity.id, keyVaultSecretsUserRoleId)
+  scope: langSmithSecret
+  properties: {
+    roleDefinitionId: keyVaultSecretsUserRoleId
+    principalId: backendIdentity.properties.principalId
+    principalType: 'ServicePrincipal'
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Entra ID app registration for the frontend login (Microsoft Graph extension)
 // ---------------------------------------------------------------------------
@@ -227,6 +251,15 @@ resource backend 'Microsoft.App/containerApps@2025-01-01' = {
     workloadProfileName: 'Consumption'
     configuration: {
       activeRevisionsMode: 'Single'
+      secrets: enableLangSmith
+        ? [
+            {
+              name: 'langsmith-api-key'
+              keyVaultUrl: '${keyVault.properties.vaultUri}secrets/${langSmithSecretName}'
+              identity: backendIdentity.id
+            }
+          ]
+        : []
       ingress: {
         external: false // reachable only from inside the environment
         targetPort: 8000
@@ -245,8 +278,14 @@ resource backend 'Microsoft.App/containerApps@2025-01-01' = {
             { name: 'LLM_MODEL', value: chatDeployment.name }
             { name: 'GUARD_LLM_MODEL', value: guardDeployment.name }
             { name: 'AZURE_CLIENT_ID', value: backendIdentity.properties.clientId } // selects the identity for DefaultAzureCredential
-            { name: 'LANGSMITH_TRACING', value: 'false' }
-            { name: 'LANGCHAIN_TRACING_V2', value: 'false' }
+            { name: 'LANGSMITH_TRACING', value: enableLangSmith ? 'true' : 'false' } // must be lowercase
+            ...(enableLangSmith
+              ? [
+                  { name: 'LANGSMITH_API_KEY', secretRef: 'langsmith-api-key' }
+                  { name: 'LANGSMITH_ENDPOINT', value: langSmithEndpoint }
+                  { name: 'LANGSMITH_PROJECT', value: langSmithProject }
+                ]
+              : [])
           ]
           probes: [
             {
@@ -270,7 +309,7 @@ resource backend 'Microsoft.App/containerApps@2025-01-01' = {
       }
     }
   }
-  dependsOn: [backendOpenAIAccess]
+  dependsOn: [backendOpenAIAccess, backendLangSmithSecretAccess]
 }
 
 resource frontend 'Microsoft.App/containerApps@2025-01-01' = {
@@ -367,4 +406,5 @@ output frontendUrl string = 'https://${frontend.properties.configuration.ingress
 output azureOpenAIEndpoint string = 'https://${openAIName}.openai.azure.com'
 output keyVaultName string = keyVault.name
 output loginSecretName string = loginSecretName
+output langSmithSecretName string = langSmithSecretName
 output loginAppId string = loginApp.appId
