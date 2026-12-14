@@ -1,9 +1,8 @@
 name: CD
 
+# Manual only while deployment moves from the GCP VM to Azure Container Apps.
 on:
-  push:
-    branches:
-      - main
+  workflow_dispatch:
 
 permissions:
   contents: read
