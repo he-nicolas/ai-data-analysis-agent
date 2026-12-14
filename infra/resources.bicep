@@ -1,11 +1,17 @@
 // All resources of one environment, deployed into a single resource group.
 targetScope = 'resourceGroup'
 
+extension microsoftGraphV1
+
 param location string
 param namePrefix string
 param backendImage string
 param frontendImage string
 param developerPrincipalId string
+
+@description('''Require Entra ID login on the frontend. Needs the client secret in Key Vault;
+when false, the frontend rejects every request (401) - used once while bootstrapping.''')
+param enableEntraLogin bool
 
 @description('Azure OpenAI deployments: the agent model and the cheaper guard model.')
 param chatModel object = {
@@ -21,11 +27,23 @@ param guardModel object = {
 
 var suffix = uniqueString(resourceGroup().id)
 var openAIName = '${namePrefix}-openai-${suffix}'
+var keyVaultName = '${namePrefix}-kv-${suffix}'
+var frontendName = '${namePrefix}-frontend'
+var loginSecretName = 'frontend-entra-client-secret'
 
 // Built-in role: Cognitive Services OpenAI User (call models, no management rights).
 var openAIUserRoleId = subscriptionResourceId(
   'Microsoft.Authorization/roleDefinitions',
   '5e0bd9bd-7b93-4f28-af87-19fc36ad61bd'
+)
+// Built-in roles: Key Vault Secrets User (read) / Secrets Officer (manage).
+var keyVaultSecretsUserRoleId = subscriptionResourceId(
+  'Microsoft.Authorization/roleDefinitions',
+  '4633458b-17de-408a-b874-0445c86b69e6'
+)
+var keyVaultSecretsOfficerRoleId = subscriptionResourceId(
+  'Microsoft.Authorization/roleDefinitions',
+  'b86a8fe4-44ce-4948-aee5-eccb2c155cd7'
 )
 
 // ---------------------------------------------------------------------------
@@ -107,6 +125,77 @@ resource developerOpenAIAccess 'Microsoft.Authorization/roleAssignments@2022-04-
 }
 
 // ---------------------------------------------------------------------------
+// Key Vault (RBAC mode). Secret values are written outside Bicep, never in templates.
+// ---------------------------------------------------------------------------
+resource keyVault 'Microsoft.KeyVault/vaults@2025-05-01' = {
+  name: keyVaultName
+  location: location
+  properties: {
+    tenantId: tenant().tenantId
+    sku: { family: 'A', name: 'standard' }
+    enableRbacAuthorization: true
+    softDeleteRetentionInDays: 7
+  }
+}
+
+resource developerKeyVaultAccess 'Microsoft.Authorization/roleAssignments@2022-04-01' = if (!empty(developerPrincipalId)) {
+  name: guid(keyVault.id, developerPrincipalId, keyVaultSecretsOfficerRoleId)
+  scope: keyVault
+  properties: {
+    roleDefinitionId: keyVaultSecretsOfficerRoleId
+    principalId: developerPrincipalId
+    principalType: 'User'
+  }
+}
+
+// Identity of the frontend, allowed to read Key Vault secrets (the login client secret).
+resource frontendIdentity 'Microsoft.ManagedIdentity/userAssignedIdentities@2023-01-31' = {
+  name: '${namePrefix}-frontend-id'
+  location: location
+}
+
+resource frontendKeyVaultAccess 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
+  name: guid(keyVault.id, frontendIdentity.id, keyVaultSecretsUserRoleId)
+  scope: keyVault
+  properties: {
+    roleDefinitionId: keyVaultSecretsUserRoleId
+    principalId: frontendIdentity.properties.principalId
+    principalType: 'ServicePrincipal'
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Entra ID app registration for the frontend login (Microsoft Graph extension)
+// ---------------------------------------------------------------------------
+resource loginApp 'Microsoft.Graph/applications@v1.0' = {
+  uniqueName: '${namePrefix}-frontend-login'
+  displayName: 'AI Data Analysis Agent'
+  signInAudience: 'AzureADMyOrg' // accounts in this tenant only (incl. invited guests)
+  web: {
+    redirectUris: ['https://${frontendName}.${env.properties.defaultDomain}/.auth/login/aad/callback']
+    implicitGrantSettings: { enableIdTokenIssuance: true }
+  }
+  requiredResourceAccess: [
+    {
+      resourceAppId: '00000003-0000-0000-c000-000000000000' // Microsoft Graph
+      resourceAccess: [{ id: 'e1fe6dd8-ba31-4d61-89e7-88639da4683d', type: 'Scope' }] // User.Read
+    }
+  ]
+}
+
+// "Assignment required": Entra ID only issues tokens to explicitly assigned users.
+resource loginServicePrincipal 'Microsoft.Graph/servicePrincipals@v1.0' = {
+  appId: loginApp.appId
+  appRoleAssignmentRequired: true
+}
+
+resource developerLoginAssignment 'Microsoft.Graph/appRoleAssignedTo@v1.0' = if (!empty(developerPrincipalId)) {
+  appRoleId: '00000000-0000-0000-0000-000000000000' // default access (the app defines no roles)
+  principalId: developerPrincipalId
+  resourceId: loginServicePrincipal.id
+}
+
+// ---------------------------------------------------------------------------
 // Container Apps
 // ---------------------------------------------------------------------------
 resource env 'Microsoft.App/managedEnvironments@2025-01-01' = {
@@ -185,13 +274,27 @@ resource backend 'Microsoft.App/containerApps@2025-01-01' = {
 }
 
 resource frontend 'Microsoft.App/containerApps@2025-01-01' = {
-  name: '${namePrefix}-frontend'
+  name: frontendName
   location: location
+  identity: {
+    type: 'UserAssigned'
+    userAssignedIdentities: { '${frontendIdentity.id}': {} }
+  }
   properties: {
     environmentId: env.id
     workloadProfileName: 'Consumption'
     configuration: {
       activeRevisionsMode: 'Single'
+      // Key Vault reference: Container Apps fetches the value with the frontend identity.
+      secrets: enableEntraLogin
+        ? [
+            {
+              name: 'microsoft-provider-authentication-secret'
+              keyVaultUrl: '${keyVault.properties.vaultUri}secrets/${loginSecretName}'
+              identity: frontendIdentity.id
+            }
+          ]
+        : []
       ingress: {
         external: true
         targetPort: 8501
@@ -228,7 +331,40 @@ resource frontend 'Microsoft.App/containerApps@2025-01-01' = {
       }
     }
   }
+  dependsOn: [frontendKeyVaultAccess]
+}
+
+// Built-in authentication ("Easy Auth"): runs in front of the container, so the Streamlit
+// app itself needs no login code. Health probes bypass it.
+resource frontendAuth 'Microsoft.App/containerApps/authConfigs@2025-01-01' = {
+  parent: frontend
+  name: 'current'
+  properties: {
+    platform: { enabled: true }
+    globalValidation: enableEntraLogin
+      ? {
+          unauthenticatedClientAction: 'RedirectToLoginPage'
+          redirectToProvider: 'azureactivedirectory'
+        }
+      : { unauthenticatedClientAction: 'Return401' }
+    identityProviders: enableEntraLogin
+      ? {
+          azureActiveDirectory: {
+            enabled: true
+            registration: {
+              clientId: loginApp.appId
+              clientSecretSettingName: 'microsoft-provider-authentication-secret'
+              openIdIssuer: '${environment().authentication.loginEndpoint}${tenant().tenantId}/v2.0'
+            }
+          }
+        }
+      : {}
+    httpSettings: { requireHttps: true }
+  }
 }
 
 output frontendUrl string = 'https://${frontend.properties.configuration.ingress.fqdn}'
 output azureOpenAIEndpoint string = 'https://${openAIName}.openai.azure.com'
+output keyVaultName string = keyVault.name
+output loginSecretName string = loginSecretName
+output loginAppId string = loginApp.appId
