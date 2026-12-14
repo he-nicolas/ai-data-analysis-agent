@@ -44,7 +44,7 @@ flowchart TB
 flowchart LR
     User["User (browser)"] -->|"HTTPS"| Login["Entra ID sign-in<br/>(assigned users only)"]
 
-    subgraph Azure["Azure, Germany West Central"]
+    subgraph Azure["Azure"]
         subgraph Env["Container Apps environment"]
             Frontend["Frontend<br/>Streamlit<br/>public ingress"]
             Backend["Backend<br/>FastAPI + agent<br/>internal ingress only"]
@@ -74,7 +74,6 @@ The whole environment, including the Entra ID app registration for the sign-in, 
 
 | Component | Setup |
 |---|---|
-| Region | Germany West Central |
 | Frontend | Container App with public HTTPS ingress and Entra ID sign-in (Container Apps built-in authentication), 0.25 vCPU / 0.5 GiB |
 | Backend | Container App with internal ingress only, reachable from the frontend but not from the internet, 1 vCPU / 2 GiB |
 | Scaling | 0 to 1 replica per app; both scale to zero when idle |
@@ -304,7 +303,7 @@ How the current version got there:
 
 Caveats:
 
-- Latency was measured from a laptop in Germany calling Azure OpenAI directly, not through the deployed backend.
+- Latency was measured from a laptop calling Azure OpenAI directly, not through the deployed backend.
 - The judge is the same model as the agent, which can favour its own style of answer. It grades only the 5 open-ended cases (ambiguous questions and descriptions of the data); all others are checked deterministically.
 - The refusal rules were written while looking at the refusal cases, so 100% is likely optimistic for unseen questions. A held-out set would give a fairer number.
 - 58 questions are enough to catch regressions like the ones above, but too few for small differences between versions to be significant.
